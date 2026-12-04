@@ -13,7 +13,8 @@ SECTION_HEADER_PATTERN = re.compile(
     r'(?:Section|Article|Part|Chapter|Clause)\s+[0-9IVXLCDM]+[.:\s\t]+[^\n]+|'  # Formal structural markers (Section 1, Article II)
     r'[0-9]+\.\s+[A-Z\s/&\-]{4,60}[ \t]*$|'  # Numbered ALL-CAPS major section headers (e.g. 1. TERMS OF COVER)
     r'(?:[A-Z][A-Z\s/&\-]{3,50}[A-Z]|General Conditions)[ \t]*$|'  # Standalone uppercase section titles (DEFINITIONS, EXCLUSIONS, etc.)
-    r'[a-z]\)\s+[A-Za-z0-9\s/&\-]{3,40}(?::|\n|$)|'  # Lettered legal subsections (a) Due Care, p) Geographical limits:)
+    r'[a-z]\)\s+[^\n.:]+:|'  # Colon-terminated lettered subsections of any title length (e.g. t) Payment of Claims in case of death during hospitalisation:)
+    r'[a-z]\)\s+[A-Za-z0-9/&\-]+(?:\s+[A-Za-z0-9/&\-]+){0,5}[ \t]*$|'  # Standalone short lettered subsection headings (e.g. a) Due Care)
     r'(?:Annexure|Schedule|Appendix|Exhibit)\s+[A-Za-z0-9\s\-]+'  # Annexures, Schedules, Appendices
     r')'
 )
@@ -37,6 +38,8 @@ def split_into_chunks(documents: list) -> list:
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=config.chunk_size,
         chunk_overlap=config.chunk_overlap,
+        separators=["\n\n", r"\n(?=\d+\.\s)", "\n", " ", ""],
+        is_separator_regex=True,
     )
 
     all_chunks = []
