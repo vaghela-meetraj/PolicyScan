@@ -25,3 +25,4 @@ langchain-openai
 
 ## evals
 openevals
+langsmith==0.16.7

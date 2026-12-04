@@ -27,11 +27,10 @@ def rerank_documents(
         logger.warning("JINA_API_KEY is not set; bypassing re-ranking and returning top %d candidate(s)", top_k)
         return documents[:top_k]
 
-    # Cap candidates to conserve Jina API tokens (max 14 chunks)
-    candidates = documents[:14]
-    # Send balanced prefixes (650 chars) to Jina cross-encoder to capture deep exclusions (e.g. DNS at char 573)
-    # while retaining the full LangChain Document text for delivery to the LLM
-    doc_texts = [doc.page_content[:650] for doc in candidates]
+    # Cap candidates at configured pre-rerank depth (top_n_candidates)
+    candidates = documents[:config.top_n_candidates]
+    # Send full chunk text to the cross-encoder so clauses near chunk boundaries are never truncated
+    doc_texts = [doc.page_content for doc in candidates]
 
     headers = {
         "Authorization": f"Bearer {config.jina_key}",
@@ -41,11 +40,11 @@ def rerank_documents(
         "model": config.reranker_model_name,
         "query": query,
         "documents": doc_texts,
-        "top_n": min(len(candidates), max(top_k, 8)),
+        "top_n": len(candidates),
     }
 
     logger.info(
-        "Re-ranking %d candidate chunk(s) using %s (query: '%s', target top_k=%d, max_per_section=%d, token-optimized)",
+        "Re-ranking %d candidate chunk(s) using %s (query: '%s', target top_k=%d, max_per_section=%d)",
         len(candidates),
         config.reranker_model_name,
         query,

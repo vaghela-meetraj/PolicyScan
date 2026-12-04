@@ -57,7 +57,7 @@ ENABLE_HYBRID_SEARCH = True
 dense_weight = 0.6
 sparse_weight = 0.4
 ENABLE_RERANKING = True
-top_n_candidates = 25
+top_n_candidates = 20
 top_k_results = 8
 
 # Guardrails Policy & Pacing

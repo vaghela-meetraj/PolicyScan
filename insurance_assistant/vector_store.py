@@ -1,3 +1,4 @@
+import re
 from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from langchain_community.retrievers import BM25Retriever
@@ -63,6 +64,11 @@ def delete_vector_store_collection() -> bool:
     return False
 
 
+def _bm25_tokenize(text: str) -> list[str]:
+    """Lowercase and strip punctuation so exact policy terms match regardless of case or punctuation."""
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
 def get_hybrid_retriever(
     vector_store,
     chunks: list,
@@ -86,7 +92,11 @@ def get_hybrid_retriever(
         k,
     )
     dense_retriever = vector_store.as_retriever(search_kwargs={"k": k})
-    bm25_retriever = BM25Retriever.from_documents(chunks, k=k)
+    bm25_retriever = BM25Retriever.from_documents(
+        chunks,
+        k=k,
+        preprocess_func=_bm25_tokenize,
+    )
 
     return EnsembleRetriever(
         retrievers=[dense_retriever, bm25_retriever],
