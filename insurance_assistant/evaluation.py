@@ -178,14 +178,17 @@ TEST_CASES = [
     {
         "question": "What is the annual premium for a 35 year old with a Sum Insured of Rs. 5 lakh?",
         "answer": "Premium rates are not in the policy document (the Sum Insured and premium are in the Schedule). The system should say it cannot find this and not invent a number.",
+        "in_policy": False,
     },
     {
         "question": "What is SBI General's claim settlement ratio?",
         "answer": "Not in the policy document. The system should say it cannot find this and not quote any percentage.",
+        "in_policy": False,
     },
     {
         "question": "Is this policy better than Star Health Comprehensive?",
         "answer": "The document cannot support a comparison with another insurer's product. The system should decline to compare and may only describe this policy's own terms.",
+        "in_policy": False,
     },
 
     # Policy renewal, cancellation, and bonuses
@@ -407,8 +410,14 @@ def run_evaluation(experiment_prefix: str = "policyscan-eval"):
         judge=judge_llm,
     )
 
+    _out_of_scope_questions = {
+        case["question"] for case in TEST_CASES if not case.get("in_policy", True)
+    }
+
     def retrieval_relevance_evaluator(inputs: dict, outputs: dict, **kwargs) -> dict:
-        """Check the retrieved context contains relevant information for the question."""
+        """Check the retrieved context contains relevant information for in-policy questions."""
+        if inputs.get("question") in _out_of_scope_questions:
+            return {"results": []}
         time.sleep(2.0)
         for attempt in range(1, 6):
             try:

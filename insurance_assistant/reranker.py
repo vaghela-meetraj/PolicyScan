@@ -13,7 +13,7 @@ def rerank_documents(
     query: str,
     documents: list,
     top_k: int = config.top_k_results,
-    max_per_section: int = 2,
+    max_per_section: int = 5,
 ) -> list:
     """Rerank a list of LangChain Document objects using Jina Neural Cross-Encoder with section diversity."""
     if not documents:

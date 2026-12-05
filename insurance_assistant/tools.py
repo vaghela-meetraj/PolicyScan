@@ -51,9 +51,9 @@ def create_search_tool(retriever):
         Args:
             question: The primary search query reflecting the user's question.
             alternate_queries: Optional 1-2 short alternative search queries using formal contract
-                terminology, synonyms, or broader governing concepts (such as exclusions,
-                waiting periods, or territorial limits) when the user uses colloquial phrasing
-                or specific real-world examples.
+                terminology, distinct medical/legal synonyms, or broader governing concepts (such as
+                exclusions, waiting periods, or territorial limits) when the user uses colloquial
+                phrasing or specific real-world examples.
         """
         queries = _build_search_queries(question, alternate_queries)
         logger.info("Executing policy search with %d query variant(s): %s", len(queries), queries)
