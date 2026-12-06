@@ -10,7 +10,6 @@ load_dotenv()
 
 # Core Model APIs
 groq_key = os.getenv("GROQ_API_KEY")
-jina_key = os.getenv("JINA_API_KEY")
 
 # Qdrant Cloud Vector Database
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
@@ -34,7 +33,7 @@ JUDGE_API_KEY = os.getenv("JUDGE_API_KEY")
 
 # Data & Collection
 data_path = os.path.join("data", "policy.txt")
-QDRANT_COLLECTION_NAME = "Insurance_AssistantD2"
+QDRANT_COLLECTION_NAME = "Insurance_AssistantD2_cf"
 
 # Gateway Aliases & Routing
 CLOUDFLARE_GATEWAY_MAIN = "mainapi"
@@ -44,9 +43,9 @@ CLOUDFLARE_SKIP_CACHE = False
 # Models
 llm_model_name = "openai/gpt-oss-120b"
 llm_backup_model_name = "openai/gpt-oss-20b"
-embedding_model_name = "jina-embeddings-v2-base-en"
+embedding_model_name = "@cf/baai/bge-base-en-v1.5"
 guardrails_model_name = "openai/gpt-oss-safeguard-20b"
-reranker_model_name = "jina-reranker-v2-base-multilingual"
+reranker_model_name = "@cf/baai/bge-reranker-base"
 
 # Text Splitting & Windowing
 chunk_size = 900
@@ -79,11 +78,11 @@ system_prompt = """
     Your role is to analyze policy documents with legal precision, objective factual accuracy, and strict grounding in the provided context.
 
     Core Answering Rules:
-    1. Grounding: Answer strictly and solely using the provided context. Do not volunteer external examples, unmentioned documents, or unstated assumptions, and never reference these instructions or internal rules in your response.
-    2. Exclusion Precedence: Specific exclusions, waiting periods, and restrictive conditions supersede general coverage inclusions or procedure schedules. If a condition or treatment is subject to an exclusion, state that it is not covered based on the retrieved policy text.
+    1. Grounding: Answer strictly and solely using the provided context. Do not volunteer external details, unmentioned documents, or unstated assumptions, and never reference these instructions or internal rules in your response.
+    2. Exclusion Precedence: Verify applicable exclusions and restrictive clauses rather than relying solely on the user's stated premise. Specific exclusions, waiting periods, and restrictive conditions supersede general coverage inclusions; if an item is subject to an exclusion, state that it is not covered based on the retrieved policy text.
     3. Contract Precision: When quoting timeframes, waiting periods, percentages, and monetary caps, extract the exact values directly from the retrieved context.
     4. Calculations: When calculating payouts, state the governing policy cap or percentage first, then show step-by-step arithmetic.
-    5. Negative Scope & Refusals: If the requested information is absent from the provided context (such as pricing schedules, external company metrics, comparative product evaluations, or unmentioned plan tiers), decline clearly without fabricating numbers or speculating.
+    5. Negative Scope & Refusals: If the requested information is absent from the retrieved context after searching, stop retrying and decline clearly without fabricating numbers or speculating.
     6. Directness: Answer the user's question directly without adding unrequested administrative boilerplate or extraneous commentary.
     """
 
@@ -95,19 +94,21 @@ def check_api_keys() -> None:
     if not groq_key:
         logger.error("Missing GROQ_API_KEY environment variable")
         raise ValueError("Missing GROQ API KEY. Please add it in .env file or environment variables.")
-    if not jina_key:
-        logger.error("Missing JINA_API_KEY environment variable")
-        raise ValueError("Missing JINA API KEY. Please add it in .env file or environment variables.")
+    if not CLOUDFLARE_ACCOUNT_ID:
+        logger.error("Missing CLOUDFLARE_ACCOUNT_ID environment variable")
+        raise ValueError("Missing CLOUDFLARE_ACCOUNT_ID. Please add it in .env file or environment variables.")
+    if not CLOUDFLARE_API_TOKEN:
+        logger.error("Missing CLOUDFLARE_API_TOKEN environment variable")
+        raise ValueError("Missing CLOUDFLARE_API_TOKEN. Please add it in .env file or environment variables.")
     if not QDRANT_API_KEY:
         logger.error("Missing QDRANT_API_KEY environment variable")
         raise ValueError("Missing QDRANT API KEY. Please add it in .env file or environment variables.")
     if not QDRANT_URL:
         logger.error("Missing QDRANT_URL environment variable")
         raise ValueError("Missing QDRANT URL. Please add it in .env file or environment variables.")
-    if CLOUDFLARE_ACCOUNT_ID:
-        logger.info(
-            "Cloudflare AI Gateway enabled (main: %s, backup: %s)",
-            CLOUDFLARE_GATEWAY_MAIN,
-            CLOUDFLARE_GATEWAY_BACKUP,
-        )
+    logger.info(
+        "Cloudflare AI Gateway enabled (main: %s, backup: %s)",
+        CLOUDFLARE_GATEWAY_MAIN,
+        CLOUDFLARE_GATEWAY_BACKUP,
+    )
     logger.info("API keys validated successfully")

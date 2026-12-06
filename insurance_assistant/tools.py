@@ -50,10 +50,9 @@ def create_search_tool(retriever):
 
         Args:
             question: The primary search query reflecting the user's question.
-            alternate_queries: Optional 1-2 short alternative search queries using formal contract
-                terminology, distinct medical/legal synonyms, or broader governing concepts (such as
-                exclusions, waiting periods, or territorial limits) when the user uses colloquial
-                phrasing or specific real-world examples.
+            alternate_queries: Optional 1-2 concise alternative queries that avoid repeating
+                key terms from `question`, instead using formal contract terminology, broader
+                governing concepts, or distinct synonyms without inheriting unverified assumptions.
         """
         queries = _build_search_queries(question, alternate_queries)
         logger.info("Executing policy search with %d query variant(s): %s", len(queries), queries)
@@ -71,8 +70,7 @@ def create_search_tool(retriever):
             return "No relevant policy clauses or coverage details found in the policy documents."
 
         if config.ENABLE_RERANKING:
-            rerank_query = question if not alternate_queries else f"{question} ({'; '.join(alternate_queries[:2])})"
-            unique_chunks = rerank_documents(rerank_query, unique_chunks, top_k=config.top_k_results)
+            unique_chunks = rerank_documents(queries, unique_chunks, top_k=config.top_k_results)
             logger.info("Filtered to %d re-ranked chunk(s)", len(unique_chunks))
         else:
             unique_chunks = unique_chunks[:config.top_k_results]

@@ -18,8 +18,8 @@ flowchart TD
     
     subgraph AgentPipeline ["PolicyScan RAG Pipeline"]
         Target --> InputGuard["Input Guardrail<br/>openai/gpt-oss-safeguard-20b"]
-        InputGuard --> Qdrant["Stage 1: Qdrant Cloud<br/>Candidate Pool N = 15"]
-        Qdrant --> Rerank["Stage 2: Jina Cross-Encoder<br/>Re-ranked Top K = 5"]
+        InputGuard --> Qdrant["Stage 1: Qdrant Cloud + BM25<br/>Hybrid Candidate Pool"]
+        Qdrant --> Rerank["Stage 2: Cloudflare Workers AI<br/>@cf/baai/bge-reranker-base (Top K = 8)"]
         Rerank --> LLMGen["Cloudflare Gateway / Groq<br/>openai/gpt-oss-120b"]
         LLMGen --> OutputGuard["Output Guardrail<br/>openai/gpt-oss-safeguard-20b"]
     end
@@ -141,14 +141,17 @@ The planned roadmap was fully implemented, expanding the benchmark from 35 to **
 | `policyscan-eval-b2fee4cd` (Zero-Cache Subset) | 32 cases | 93.5% (29/31) | 83.9% (26/31) | 74.2% (23/31) | 77.4% (24/31) |
 | `policyscan-eval-a4893e1e` (Nov 22 Baseline) | 50 cases | 100.0% (50/50) | 94.0% (47/50) | 84.0% (42/50) | 82.0% (41/50) |
 | `policyscan-eval-71edf56b` (Nov 23 Partial) | 50 cases (115/200 scored) | 100.0% (28/28) | 82.8% (24/29) | 82.1% (23/28) | 96.7% (29/30) |
-| **`policyscan-eval-be74a6a7` (Dec 4 Current)** | **50 cases** | **100.0% (50/50)** | **88.0% (44/50)** | **90.0% (45/50)** | **82.0% (41/50)** |
+| `policyscan-eval-be74a6a7` (Dec 4 Jina Baseline) | 50 cases | 100.0% (50/50) | 88.0% (44/50) | 90.0% (45/50) [95.7% (45/47) in-policy] | 82.0% (41/50) |
+| **`policyscan-eval-2751344f` (Dec 6 Cloudflare Migration)** | **50 cases** | **100.0% (50/50)** | **86.0% (43/50)** | **93.6% (44/47 in-policy)** | **90.0% (45/50)** |
 
-> **Dec 4 (`policyscan-eval-be74a6a7`) Retrieval Diagnostics:** Three of the 5 `retrieval_relevance` misses are valid out-of-scope refusals (competitor comparison, premium schedule, claim settlement ratio) where `policy.txt` intentionally lacks the data. On the **47 answerable in-policy questions**, `retrieval_relevance` reached **95.7% (45/47)**—resolving earlier failures on Singapore surgery, pregnancy/caesarean exclusions, and claim document lists.
+> **Dec 5 Evaluation Scope Update (`78d0e42`):** `retrieval_relevance_evaluator` in `insurance_assistant/evaluation.py` now skips the 3 out-of-scope refusal cases (`in_policy=False`, where `policy.txt` intentionally lacks pricing, competitor comparison, and claim settlement ratio data), scoring `retrieval_relevance` strictly on the **47 answerable in-policy questions**.
+>
+> **Dec 6 (`policyscan-eval-2751344f`) Diagnostics & Post-Eval Fixes:** Switching from Jina AI to Cloudflare Workers AI (`@cf/baai/bge-base-en-v1.5` + `@cf/baai/bge-reranker-base` on `Insurance_AssistantD2_cf`) raised overall `correctness` from **82.0% to 90.0%** (`45/50`). Three `retrieval_relevance` misses (Dental exception, Singapore surgery, Maternity waiting-period premise) were traced to query-string concatenation, uncalibrated cross-query BGE scores, and `top_n_candidates=20` truncation on interleaved pools. Subsequent Dec 6 fixes (`rerank_documents` per-query scoring with RRF fusion, 45-candidate multi-query pool, `max_per_section=5`, `ToolCallLimitMiddleware(run_limit=2)`, and updated exclusion/query guidance) have been verified via targeted diagnostics and are pending a full 50-case `evaluate.py` re-run.
 
 ### 7.2. Production Architecture Safeguards
 1. **Zero-Cache Verification (`cf-aig-skip-cache: true`)**: Automatically injected during evaluations to guarantee live execution without stale edge cache contamination.
 2. **15-Second Gateway Failover**: Client timeout configured on `create_gateway_llm()` to prevent 120-second queue holds during Groq rate limits, enabling instant failover to `backupapi`.
-3. **Full-Chunk Diverse Re-ranking & Clean Ingestion**: Frequency-based repeated page-banner stripping (`min_repeats=8` in `document_loader.py`), clause-aware chunking (`115` chunks in `splitter.py`), normalized BM25 tokenization (`_bm25_tokenize`), full-chunk cross-encoder scoring across $N=20$ candidates (`top_n=20`, `max_per_section=2`), and LLM-driven multi-query interleaving (`tools.py`).
-4. **Generic System Prompt**: 6 domain-agnostic legal interpretation rules (Grounding, Hierarchical Precedence, Contract Precision, Calculations, Negative Scope & Refusals, Directness) with zero hardcoded test-case bias.
+3. **Full-Chunk Per-Query RRF Re-ranking & Clean Ingestion**: Frequency-based repeated page-banner stripping (`min_repeats=8` in `document_loader.py`), clause-aware chunking (`115` chunks in `splitter.py`), normalized BM25 tokenization (`_bm25_tokenize`), per-query `@cf/baai/bge-reranker-base` scoring with scale-invariant RRF fusion across up to 45 multi-query candidates (`max_per_section=5`, `top_k=8`), and `ToolCallLimitMiddleware(run_limit=2)` loop protection (`agent.py`).
+4. **Generic System Prompt**: 6 domain-agnostic legal interpretation rules (Grounding, Exclusion Precedence, Contract Precision, Calculations, Negative Scope & Refusals, Directness) with zero hardcoded test-case bias.
 
 

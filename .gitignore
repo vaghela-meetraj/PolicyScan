@@ -53,6 +53,7 @@ logs/
 scripts/
 
 # Evaluation Changes Documentation (local only)
+Changes/
 Eval_Changes.md
 Project_Evolution_and_Architecture_Guide.md
 *.pdf

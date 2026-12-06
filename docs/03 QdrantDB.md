@@ -56,10 +56,11 @@ The cloud connection parameters are sourced from environment variables:
 ## Cloud Vector DB (Qdrant Cloud)
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
 QDRANT_URL = os.getenv("QDRANT_URL")
-QDRANT_COLLECTION_NAME = os.getenv("QDRANT_COLLECTION_NAME", "Insurance_Assistant")
+
+QDRANT_COLLECTION_NAME = "Insurance_AssistantD2_cf"
 ```
 
-The validation routine `check_api_keys()` enforces that both `QDRANT_API_KEY` and `QDRANT_URL` are populated at application boot, failing fast before vector operations commence.
+The validation routine `check_api_keys()` enforces that `GROQ_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `QDRANT_API_KEY`, and `QDRANT_URL` are populated at application boot, failing fast before vector operations commence.
 
 ### Vector Store Module (`insurance_assistant/vector_store.py`)
 
@@ -69,7 +70,7 @@ The module provides four primary interfaces:
    Invokes `client.collection_exists(collection_name)` against Qdrant Cloud. Returns a boolean without downloading index metadata.
 
 2. **`build_vector_store(chunks, collection_name)`:**
-   Executes document embedding via Jina AI (`jina-embeddings-v2-base-en`), initializes the remote collection with matching vector dimensions (768), and uploads points with metadata payloads in batched HTTP PUT operations.
+   Executes document embedding via Cloudflare Workers AI (`@cf/baai/bge-base-en-v1.5` in `insurance_assistant/embeddings.py`), initializes the remote collection with matching vector dimensions (768), and uploads points with metadata payloads in batched HTTP PUT operations.
 
 3. **`load_vector_store(collection_name)`:**
    Binds to the existing cloud collection using `QdrantVectorStore.from_existing_collection()`. No vector re-indexing occurs.

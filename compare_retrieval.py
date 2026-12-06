@@ -32,7 +32,7 @@ def main():
             snippet = snippet[:110] + "..."
         print(f"Rank {i+1}: {snippet}")
 
-    print("\n[3/3] Running Neural Cross-Encoder (Jina Reranker v2)...")
+    print(f"\n[3/3] Running Neural Cross-Encoder ({config.reranker_model_name})...")
     reranked = rerank_documents(query, candidates, top_k=config.top_k_results)
 
     print("\n" + "-" * 70)
