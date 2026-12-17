@@ -261,6 +261,48 @@ TEST_CASES = [
 ]
 
 
+def build_groundedness_prompt() -> str:
+    """Extend RAG_GROUNDEDNESS_PROMPT with <inputs> so user-supplied scenario values are not flagged as ungrounded."""
+    context_block = "<context>\n{context}\n</context>"
+    input_section = (
+        "<inputs>\n{inputs}\n</inputs>\n\n"
+        f"{context_block}\n\n"
+        "<InputHandling>\n"
+        "Numbers, scenario facts, or hypothetical details supplied directly in <inputs> (the user's question) "
+        "may be restated or used for arithmetic in <outputs>, provided every policy rule, rate, cap, waiver, "
+        "exclusion, and conclusion is strictly supported by <context>.\n"
+        "</InputHandling>"
+    )
+    if context_block in RAG_GROUNDEDNESS_PROMPT:
+        return RAG_GROUNDEDNESS_PROMPT.replace(context_block, input_section, 1)
+    return RAG_GROUNDEDNESS_PROMPT + "\n\n" + input_section
+
+
+TRANSIENT_ERROR_KEYWORDS = (
+    "429",
+    "rate",
+    "limit",
+    "tpm",
+    "timeout",
+    "timed out",
+    "connection",
+)
+
+
+def _run_judge_with_retry(metric_key: str, judge_fn, delay: float, **judge_kwargs) -> dict:
+    """Run an OpenEvals judge with pacing delay and progressive backoff on transient errors."""
+    if delay > 0:
+        time.sleep(delay)
+    for attempt in range(1, 6):
+        try:
+            return judge_fn(**judge_kwargs)
+        except Exception as e:
+            wait_time = 15 * attempt
+            logger.warning("%s evaluator error (attempt %d/5): %s. Backing off for %ds...", metric_key, attempt, e, wait_time)
+            time.sleep(wait_time)
+    return {"key": metric_key, "score": False, "comment": "Evaluation aborted due to repeated errors"}
+
+
 def _get_judge_llm() -> ChatOpenAI:
     """Return a judge model configured from environment variables with retry handling."""
     raw_model = config.JUDGE_MODEL_NAME or "gemini-3.1-flash-lite"
@@ -332,7 +374,7 @@ def run_evaluation(experiment_prefix: str = "policyscan-eval"):
                 break
             except Exception as e:
                 err_str = str(e).lower()
-                if any(k in err_str for k in ["429", "rate", "limit", "tpm", "timeout", "timed out", "connection"]):
+                if any(k in err_str for k in TRANSIENT_ERROR_KEYWORDS):
                     wait_sec = 25 * attempt
                     logger.warning(
                         "RAG pipeline hit rate limit or network retry on '%s' (attempt %d/5): %s. Backing off for %ds...",
@@ -373,36 +415,39 @@ def run_evaluation(experiment_prefix: str = "policyscan-eval"):
     )
 
     def correctness_evaluator(inputs: dict, outputs: dict, reference_outputs: dict, **kwargs) -> dict:
-        """Evaluate correctness with rate-limit pacing and retry protection."""
-        time.sleep(2.0)
-        for attempt in range(1, 6):
-            try:
-                return correctness_judge(inputs=inputs, outputs=outputs, reference_outputs=reference_outputs, **kwargs)
-            except Exception as e:
-                wait_time = 15 * attempt
-                logger.warning("Correctness evaluator error (attempt %d/5): %s. Backing off for %ds...", attempt, e, wait_time)
-                time.sleep(wait_time)
-        return {"key": "correctness", "score": False, "comment": "Evaluation aborted due to repeated errors"}
+        """Evaluate correctness with missing-output guard, rate-limit pacing, and retry protection."""
+        if "answer" not in outputs:
+            return {"key": "correctness", "score": False, "comment": "Skipped: target run failed to produce an answer"}
+        return _run_judge_with_retry(
+            "correctness",
+            correctness_judge,
+            delay=2.0,
+            inputs=inputs,
+            outputs={"answer": outputs["answer"]},
+            reference_outputs=reference_outputs,
+            **kwargs,
+        )
 
     groundedness_judge = create_llm_as_judge(
-        prompt=RAG_GROUNDEDNESS_PROMPT,
+        prompt=build_groundedness_prompt(),
         feedback_key="groundedness",
         judge=judge_llm,
     )
 
-    def groundedness_evaluator(outputs: dict, **kwargs) -> dict:
-        """Check the answer is supported by the retrieved context with rate-limit pacing and retry protection."""
+    def groundedness_evaluator(inputs: dict, outputs: dict, **kwargs) -> dict:
+        """Check the answer is supported by retrieved context and user inputs, failing fast on crashed runs."""
+        if "answer" not in outputs or "context" not in outputs:
+            return {"key": "groundedness", "score": False, "comment": "Skipped: target run failed to produce answer or context"}
         delay = getattr(config, "EVAL_JUDGE_DELAY", 3.0)
-        if delay > 0:
-            time.sleep(delay)
-        for attempt in range(1, 6):
-            try:
-                return groundedness_judge(outputs={"answer": outputs["answer"]}, context=outputs["context"], **kwargs)
-            except Exception as e:
-                wait_time = 15 * attempt
-                logger.warning("Groundedness evaluator error (attempt %d/5): %s. Backing off for %ds...", attempt, e, wait_time)
-                time.sleep(wait_time)
-        return {"key": "groundedness", "score": False, "comment": "Evaluation aborted due to repeated errors"}
+        return _run_judge_with_retry(
+            "groundedness",
+            groundedness_judge,
+            delay=delay,
+            inputs=inputs,
+            outputs={"answer": outputs["answer"]},
+            context=outputs["context"],
+            **kwargs,
+        )
 
     retrieval_judge = create_llm_as_judge(
         prompt=RAG_RETRIEVAL_RELEVANCE_PROMPT,
@@ -415,18 +460,19 @@ def run_evaluation(experiment_prefix: str = "policyscan-eval"):
     }
 
     def retrieval_relevance_evaluator(inputs: dict, outputs: dict, **kwargs) -> dict:
-        """Check the retrieved context contains relevant information for in-policy questions."""
+        """Check retrieved context relevance for in-policy questions, failing fast on crashed runs."""
         if inputs.get("question") in _out_of_scope_questions:
             return {"results": []}
-        time.sleep(2.0)
-        for attempt in range(1, 6):
-            try:
-                return retrieval_judge(inputs=inputs, context=outputs["context"], **kwargs)
-            except Exception as e:
-                wait_time = 15 * attempt
-                logger.warning("Retrieval relevance evaluator error (attempt %d/5): %s. Backing off for %ds...", attempt, e, wait_time)
-                time.sleep(wait_time)
-        return {"key": "retrieval_relevance", "score": False, "comment": "Evaluation aborted due to repeated errors"}
+        if "context" not in outputs:
+            return {"key": "retrieval_relevance", "score": False, "comment": "Skipped: target run failed to produce context"}
+        return _run_judge_with_retry(
+            "retrieval_relevance",
+            retrieval_judge,
+            delay=2.0,
+            inputs=inputs,
+            context=outputs["context"],
+            **kwargs,
+        )
 
     answer_relevance_judge = create_llm_as_judge(
         prompt=ANSWER_RELEVANCE_PROMPT,
@@ -435,16 +481,17 @@ def run_evaluation(experiment_prefix: str = "policyscan-eval"):
     )
 
     def answer_relevance_evaluator(inputs: dict, outputs: dict, **kwargs) -> dict:
-        """Check the generated answer directly addresses the user question."""
-        time.sleep(2.0)
-        for attempt in range(1, 6):
-            try:
-                return answer_relevance_judge(inputs=inputs, outputs={"answer": outputs["answer"]}, **kwargs)
-            except Exception as e:
-                wait_time = 15 * attempt
-                logger.warning("Answer relevance evaluator error (attempt %d/5): %s. Backing off for %ds...", attempt, e, wait_time)
-                time.sleep(wait_time)
-        return {"key": "answer_relevance", "score": False, "comment": "Evaluation aborted due to repeated errors"}
+        """Check the generated answer directly addresses the user question, failing fast on crashed runs."""
+        if "answer" not in outputs:
+            return {"key": "answer_relevance", "score": False, "comment": "Skipped: target run failed to produce an answer"}
+        return _run_judge_with_retry(
+            "answer_relevance",
+            answer_relevance_judge,
+            delay=2.0,
+            inputs=inputs,
+            outputs={"answer": outputs["answer"]},
+            **kwargs,
+        )
 
     logger.info("Running evaluation against dataset '%s' with max_concurrency=1 (4 RAG Triad evaluators)", DATASET_NAME)
     return client.evaluate(

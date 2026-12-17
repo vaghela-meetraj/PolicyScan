@@ -11,7 +11,7 @@ Previously, PolicyScan routed LLM inference through **Cloudflare AI Gateway** wh
 | Subsystem | Before (Jina AI) | After (Cloudflare Workers AI) | Module |
 | :--- | :--- | :--- | :--- |
 | **Embeddings Model** | `jina-embeddings-v2-base-en` | `@cf/baai/bge-base-en-v1.5` (768d) | `insurance_assistant/embeddings.py` (`CloudflareWorkersAIEmbeddings`) |
-| **Qdrant Collection** | `Insurance_AssistantD2` | `Insurance_AssistantD2_cf` (115 chunks) | `insurance_assistant/config.py` |
+| **Qdrant Collection** | `Insurance_AssistantD2` | `Insurance_AssistantD2_cf` (117 chunks) | `insurance_assistant/config.py` |
 | **Neural Re-ranker** | `jina-reranker-v2-base-multilingual` | `@cf/baai/bge-reranker-base` | `insurance_assistant/reranker.py` |
 | **Required Credentials** | `JINA_API_KEY` + optional CF keys | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | `insurance_assistant/config.py` (`check_api_keys()`) |
 
@@ -53,14 +53,27 @@ Inspection of the 3 `retrieval_relevance` misses showed that hybrid retrieval (`
 
 All fixes address structural retrieval, calibration, and agent control behavior with zero domain-specific synonym maps or hardcoded policy terms:
 
-1. **Per-Query Scoring & Scale-Invariant RRF Fusion ([insurance_assistant/reranker.py](file:///Users/divyaraulji/meetraj/PolicyScan/insurance_assistant/reranker.py)):**
+1. **Per-Query Scoring & Scale-Invariant RRF Fusion ([insurance_assistant/reranker.py](../insurance_assistant/reranker.py)):**
    - `rerank_documents()` accepts `str | list[str]` and scores each query independently via `_score_single_query()`.
    - `_rank_candidates_across_queries()` fuses rankings across query variants using Reciprocal Rank Fusion:
      $$\text{score}(c) = \max_{q}(\text{rr}_q(c)) + 0.25 \cdot \frac{1}{|Q|}\sum_{q}\text{rr}_q(c), \quad \text{rr}_q(c) = \frac{1}{5 + \text{rank}_q(c)}$$
-   - Multi-query searches expand the pre-rerank pool depth to `candidate_limit = max(config.top_n_candidates, 45)` while retaining `max_per_section=5` section diversity.
-2. **Clean Query List Passing & Guidance ([insurance_assistant/tools.py](file:///Users/divyaraulji/meetraj/PolicyScan/insurance_assistant/tools.py)):**
+   - Initial Cloudflare implementation expanded multi-query pooling to `max(config.top_n_candidates, 45)` with `max_per_section=5`; subsequent Dec 17 refinement removes the candidate cap entirely (`candidates = documents`) and tightens `max_per_section=3`.
+2. **Typed Multi-Query Tool Arguments & Retry Resilience ([insurance_assistant/tools.py](../insurance_assistant/tools.py)):**
    - Passes `queries` directly to `rerank_documents(queries, unique_chunks, top_k=config.top_k_results)` without string concatenation.
-   - Instructs `alternate_queries` to avoid repeating key words from `question` and avoid inheriting unverified assumptions.
-3. **Exclusion Verification & Tool-Call Loop Guard ([insurance_assistant/config.py](file:///Users/divyaraulji/meetraj/PolicyScan/insurance_assistant/config.py), [insurance_assistant/agent.py](file:///Users/divyaraulji/meetraj/PolicyScan/insurance_assistant/agent.py)):**
-   - Updated `system_prompt` Rule 2 (`Exclusion Precedence`) to verify applicable exclusions rather than relying on the user's stated premise, and Rule 5 (`Negative Scope & Refusals`) to stop retrying and decline clearly when information is absent.
-   - Added `ToolCallLimitMiddleware(run_limit=2, exit_behavior="continue")` in `create_insurance_agent()` so the agent performs at most 2 policy searches per turn.
+   - Replaces generic `alternate_queries` with typed query roles (`primary_query`, `restriction_query`, `synonym_query`) and wraps retriever calls in `_invoke_with_retry()`.
+3. **Contract Interpretation Rules, 2-Level Chunking & Loop Guard ([insurance_assistant/config.py](../insurance_assistant/config.py), [insurance_assistant/splitter.py](../insurance_assistant/splitter.py), [insurance_assistant/agent.py](../insurance_assistant/agent.py)):**
+   - Updated `system_prompt` Rules 1–6 to strictly domain-agnostic rules (including Precedence & Scoping, Ceiling/Floor Calculations, and Search Strategy).
+   - Added 2-level hierarchical `[CLAUSE: ...]` breadcrumbs (`splitter.py`) and `ToolCallLimitMiddleware(run_limit=2, exit_behavior="continue")` (`agent.py`).
+
+---
+
+## 5. Verified Post-Fix Benchmark (`policyscan-eval-2f01bdfa`, Dec 17)
+
+Following the Dec 16 evaluation (`policyscan-eval-59541390`, which lifted `groundedness` to **98.0%** and `retrieval_relevance` to **97.9%**) and the Dec 17 correctness upgrades (typed query roles, uncapped multi-query reranking, `max_per_section=3`), the full 50-case RAG Triad benchmark (`logs/2026-12-17/run_20261217_195856.log`, 197/197 feedback records) achieved:
+
+| Metric | Score | Delta vs Dec 6 (`2751344f`) |
+| :--- | :---: | :---: |
+| **Answer Relevance** | **100.0% (50/50)** | Maintained |
+| **Factual Correctness** | **92.0% (46/50)** | **+2.0%** (vs 90.0%; +6.0% vs Dec 16's 86.0%) |
+| **Context Groundedness** | **98.0% (49/50)** | **+12.0%** |
+| **Retrieval Relevance** | **97.9% (46/47)** | **+4.3%** |

@@ -1,3 +1,4 @@
+import time
 from langchain.tools import tool
 from insurance_assistant import config
 from insurance_assistant.reranker import rerank_documents
@@ -6,12 +7,16 @@ from insurance_assistant.logger import get_logger
 logger = get_logger(__name__)
 
 
-def _build_search_queries(question: str, alternate_queries: list[str] | None = None) -> list[str]:
-    """Build a deduplicated list of queries from the primary question and agent-supplied alternates."""
+def _build_search_queries(
+    primary_query: str,
+    restriction_query: str | None = None,
+    synonym_query: str | None = None,
+) -> list[str]:
+    """Build a deduplicated list of queries across primary, restriction, and synonym angles."""
     queries: list[str] = []
     seen: set[str] = set()
 
-    for q in [question, *(alternate_queries or [])[:2]]:
+    for q in (primary_query, restriction_query, synonym_query):
         cleaned = (q or "").strip()
         key = cleaned.lower()
         if cleaned and key not in seen:
@@ -37,29 +42,56 @@ def _interleave_and_deduplicate(result_lists: list[list]) -> list:
     return unique_chunks
 
 
+def _invoke_with_retry(retriever, query: str, max_attempts: int = 3) -> list:
+    """Invoke retriever with short backoff on transient network or DNS failures."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return retriever.invoke(query)
+        except Exception as e:
+            if attempt == max_attempts:
+                raise
+            wait_sec = attempt * 1.5
+            logger.warning(
+                "Retriever error on query '%s' (attempt %d/%d): %s. Retrying in %.1fs...",
+                query,
+                attempt,
+                max_attempts,
+                e,
+                wait_sec,
+            )
+            time.sleep(wait_sec)
+    return []
+
+
 def create_search_tool(retriever):
     """Create and return a policy search tool configured with multi-query retrieval and neural re-ranking."""
     logger.info("Creating policy search tool")
 
     @tool
     def search_insurance_policy(
-        question: str,
-        alternate_queries: list[str] | None = None,
+        primary_query: str,
+        restriction_query: str | None = None,
+        synonym_query: str | None = None,
     ) -> str:
-        """Search the policy documents for relevant clauses, exclusions, waiting periods, and limits.
+        """Search the policy documents across affirmative, restrictive, and synonym angles.
 
         Args:
-            question: The primary search query reflecting the user's question.
-            alternate_queries: Optional 1-2 concise alternative queries that avoid repeating
-                key terms from `question`, instead using formal contract terminology, broader
-                governing concepts, or distinct synonyms without inheriting unverified assumptions.
+            primary_query: Direct search query for the user's core subject and question.
+            restriction_query: Concise query pairing the core subject with restriction,
+                exception, exclusion, or limitation concepts to verify what overrides or
+                disqualifies `primary_query`—omit unverified user premises or timeframes.
+            synonym_query: Concise query translating the core concept into distinct formal,
+                legal, or technical terms with completely different word roots—never repeat
+                key terms or morphological variants from `primary_query`, and never inherit
+                unverified user assumptions. On a follow-up search after an initial miss,
+                replace unfound terms across all query parameters with distinct synonyms.
         """
-        queries = _build_search_queries(question, alternate_queries)
+        queries = _build_search_queries(primary_query, restriction_query, synonym_query)
         logger.info("Executing policy search with %d query variant(s): %s", len(queries), queries)
 
         result_lists = []
         for q in queries:
-            chunks = retriever.invoke(q)
+            chunks = _invoke_with_retry(retriever, q)
             if chunks:
                 result_lists.append(chunks)
 

@@ -65,7 +65,7 @@ def rerank_documents(
     query: str | list[str],
     documents: list,
     top_k: int = config.top_k_results,
-    max_per_section: int = 5,
+    max_per_section: int = 3,
 ) -> list:
     """Rerank a list of LangChain Document objects using Cloudflare Workers AI Cross-Encoder with section diversity."""
     if not documents:
@@ -86,9 +86,8 @@ def rerank_documents(
     if not queries:
         return documents[:top_k]
 
-    # Retain deep multi-query interleaved candidates (up to 45) so clinical/legal synonym hits are not truncated
-    candidate_limit = max(config.top_n_candidates, 45) if len(queries) > 1 else config.top_n_candidates
-    candidates = documents[:candidate_limit]
+    # Send all retrieved unique candidates and their full text to the cross-encoder without truncation
+    candidates = documents
     rerank_url = (
         f"https://api.cloudflare.com/client/v4/accounts/"
         f"{config.CLOUDFLARE_ACCOUNT_ID}/ai/run/{config.reranker_model_name}"

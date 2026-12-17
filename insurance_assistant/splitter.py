@@ -20,13 +20,38 @@ SECTION_HEADER_PATTERN = re.compile(
 )
 
 
+# Pattern matching numbered clauses/sub-clauses at the start of a line (e.g., "4. Exclusions applicable...")
+CLAUSE_HEADER_PATTERN = re.compile(r'(?m)^(\d+\.\s+[^\n]+)')
+
+
+def _format_clause_breadcrumb(sec_text: str, chunk_text: str, start_idx: int) -> str:
+    """Return a compact '[CLAUSE: ...]' prefix when a chunk starts mid-way through a numbered clause."""
+    if start_idx <= 0 or re.match(r'^\d+\.\s', chunk_text.lstrip()):
+        return ""
+
+    active_header = ""
+    for match in CLAUSE_HEADER_PATTERN.finditer(sec_text):
+        if match.start() < start_idx:
+            active_header = " ".join(match.group(1).split())
+        else:
+            break
+
+    if not active_header:
+        return ""
+
+    if len(active_header) > 120:
+        active_header = active_header[:117].rsplit(" ", 1)[0] + "..."
+    return f"[CLAUSE: {active_header}]\n"
+
+
 def split_into_chunks(documents: list) -> list:
     """
     Split documents into chunks using header-aware structural sectioning.
     
     Identifies document section boundaries and prepends hierarchical section
-    context ([SECTION: <SECTION_NAME>]) to each chunk to prevent context inversion
-    errors (e.g. clauses under EXCLUSIONS being misread as affirmative benefits).
+    context ([SECTION: <SECTION_NAME>]) — plus active numbered clause breadcrumbs
+    ([CLAUSE: ...]) when a long numbered clause spans multiple chunks — to prevent
+    context inversion and cross-clause waiver bleed.
     """
     logger.info(
         "Splitting %d document(s) with Header-Aware Chunking (size=%d, overlap=%d)",
@@ -38,8 +63,9 @@ def split_into_chunks(documents: list) -> list:
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=config.chunk_size,
         chunk_overlap=config.chunk_overlap,
-        separators=["\n\n", r"\n(?=\d+\.\s)", "\n", " ", ""],
+        separators=[r"\n(?=\d+\.\s)", "\n\n", r"\n(?=[•])", "\n", " ", ""],
         is_separator_regex=True,
+        add_start_index=True,
     )
 
     all_chunks = []
@@ -77,7 +103,9 @@ def split_into_chunks(documents: list) -> list:
             )
             sub_chunks = text_splitter.split_documents([sec_doc])
             for sc in sub_chunks:
-                sc.page_content = f"[SECTION: {sec_title}]\n" + sc.page_content
+                start_idx = sc.metadata.pop("start_index", -1)
+                clause_prefix = _format_clause_breadcrumb(sec_text, sc.page_content, start_idx)
+                sc.page_content = f"[SECTION: {sec_title}]\n{clause_prefix}" + sc.page_content
                 all_chunks.append(sc)
 
     logger.info("Created %d header-aware chunks across document(s)", len(all_chunks))
